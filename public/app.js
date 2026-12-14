@@ -191,13 +191,24 @@
   const ICON_WARN =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4M12 17.5v.01"/><path d="M10.3 3.9 1.9 18a2 2 0 0 0 1.7 3h16.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>';
 
-  function showAlert(message, type) {
+  function showAlert(message, type, action) {
     alertBox.innerHTML = "";
     if (!message) return;
     const el = document.createElement("div");
     el.className = "alert alert--" + (type || "error");
     el.innerHTML = ICON_WARN + "<span></span>";
     el.querySelector("span").textContent = message;
+    if (action && action.label && typeof action.onClick === "function") {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "alert__action";
+      btn.textContent = action.label;
+      btn.addEventListener("click", () => {
+        btn.disabled = true;
+        action.onClick();
+      });
+      el.appendChild(btn);
+    }
     alertBox.appendChild(el);
   }
 
@@ -247,6 +258,73 @@
     }
   }
 
+  /* --------------------------- pairing flow --------------------------- */
+  async function doPair(full) {
+    const res = await fetch("/api/pair", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phoneNumber: full }),
+    });
+
+    const data = await res.json().catch(() => ({}));
+
+    if (!res.ok || !data.status) {
+      const code = data.code || "";
+      const msg = data.message || "Pairing code generate nahi ho saka. Dobara try karein.";
+      const blocked =
+        code === "NUMBER_TAKEN" ||
+        code === "NUMBER_CONNECTED" ||
+        /already assigned|already connected|already linked/i.test(msg);
+
+      if (blocked) {
+        showAlert(msg, "error", {
+          label: "Purana pairing delete karke dobara try karein",
+          onClick: () => releaseAndRetry(full),
+        });
+      } else {
+        showAlert(msg, "error");
+      }
+      return;
+    }
+
+    lastCode = data.code || data.pairingCode || "";
+    codeValue.textContent = lastCode;
+    resultPhone.textContent = "+" + (data.phone || full);
+    result.hidden = false;
+    result.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    toast("Pairing code ready", "ok");
+  }
+
+  async function releaseAndRetry(full) {
+    if (busy) return;
+    setBusy(true);
+    result.hidden = true;
+    showAlert("Purana pairing delete ho raha hai…", "info");
+
+    try {
+      const res = await fetch("/api/pair/release", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phoneNumber: full }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok || !data.status) {
+        showAlert(data.message || "Purana pairing delete nahi ho saka.", "error");
+        return;
+      }
+
+      toast("Purana pairing delete ho gaya", "ok");
+      showAlert("Purana pairing delete ho gaya. Naya code ban raha hai…", "info");
+      await doPair(full);
+    } catch (err) {
+      showAlert("Network error — connection check karein aur dobara try karein.", "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   pairForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (busy) return;
@@ -273,25 +351,7 @@
     result.hidden = true;
 
     try {
-      const res = await fetch("/api/pair", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phoneNumber: full }),
-      });
-
-      const data = await res.json().catch(() => ({}));
-
-      if (!res.ok || !data.status) {
-        showAlert(data.message || "Pairing code generate nahi ho saka. Dobara try karein.", "error");
-        return;
-      }
-
-      lastCode = data.code || data.pairingCode || "";
-      codeValue.textContent = lastCode;
-      resultPhone.textContent = "+" + (data.phone || full);
-      result.hidden = false;
-      result.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      toast("Pairing code ready", "ok");
+      await doPair(full);
     } catch (err) {
       showAlert("Network error — connection check karein aur dobara try karein.", "error");
     } finally {

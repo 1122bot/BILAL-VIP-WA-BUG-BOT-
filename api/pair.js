@@ -191,6 +191,10 @@ module.exports = async function handler(req, res) {
     });
   }
 
+  // Release mode: /api/pair/release  ->  /api/pair?action=release
+  const isRelease =
+    req.query.action === 'release' || String(req.url).includes('/pair/release');
+
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const rawPhone = body.phone || body.phoneNumber || req.query.phone;
   const phone = normalizePhone(rawPhone);
@@ -217,6 +221,82 @@ module.exports = async function handler(req, res) {
   }
 
   const backend = String(config.panel_backend_url).replace(/\/+$/, '');
+
+  /* =================== RELEASE (purana pairing delete) =================== */
+  if (isRelease) {
+    try {
+      const { response: guestResponse, base: usedBase } = await panelCall(
+        backend,
+        '/api/auth/guest',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': 'BILAL-VIP-BOT-Pairing/1.0',
+          },
+          body: '{}',
+        }
+      );
+
+      const guest = await guestResponse.json().catch(() => ({}));
+
+      if (guestResponse.status === 404) {
+        return json(res, 503, {
+          status: false,
+          error: 'PANEL_NOT_READY',
+          message:
+            'Is panel par BILAL VIP BOT script abhi deploy nahi hai. Panel par script start karein.',
+          panel: usedBase,
+        });
+      }
+
+      if (!guestResponse.ok || !guest.token) {
+        return json(res, 502, {
+          status: false,
+          error: 'PANEL_ERROR',
+          message: guest.error || 'Panel se guest token nahi mila.',
+        });
+      }
+
+      const releaseResponse = await panelRequest(`${usedBase}/api/pair/release`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${guest.token}`,
+          'User-Agent': 'BILAL-VIP-BOT-Pairing/1.0',
+        },
+        body: JSON.stringify({ phoneNumber: phone }),
+      });
+
+      const data = await releaseResponse.json().catch(() => ({}));
+
+      if (!releaseResponse.ok) {
+        return json(res, releaseResponse.status, {
+          status: false,
+          error: data.code || data.error || 'RELEASE_FAILED',
+          message: data.error || 'Purana pairing delete nahi ho saka.',
+        });
+      }
+
+      return json(res, 200, {
+        status: true,
+        released: true,
+        phone: data.number || phone,
+        message: 'Purana pairing delete ho gaya. Ab dobara pair kar sakte hain.',
+      });
+    } catch (err) {
+      const isTimeout = err.name === 'AbortError';
+      return json(res, 502, {
+        status: false,
+        error: isTimeout ? 'PANEL_TIMEOUT' : 'PANEL_UNREACHABLE',
+        message: isTimeout
+          ? 'Panel ne time par jawab nahi diya.'
+          : 'Panel se connection nahi bana. Panel online hai?',
+        detail: err.message,
+        panel: backend,
+      });
+    }
+  }
 
   try {
     /* ---------------- 2) guest session (free mode gate) ---------------- */
@@ -283,6 +363,7 @@ module.exports = async function handler(req, res) {
       return json(res, pairResponse.status >= 400 ? pairResponse.status : 502, {
         status: false,
         error: data.error || 'PAIRING_FAILED',
+        code: data.code || null,
         message: data.error || 'Pairing code generate nahi ho saka. Dobara try karein.',
       });
     }
