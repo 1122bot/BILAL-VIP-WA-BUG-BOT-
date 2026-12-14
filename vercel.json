@@ -5,7 +5,8 @@
   "outputDirectory": "public",
   "rewrites": [
     { "source": "/admin", "destination": "/admin.html" },
-    { "source": "/api/health", "destination": "/api/pair?health=1" }
+    { "source": "/api/health", "destination": "/api/pair?health=1" },
+    { "source": "/api/(.+)", "destination": "/api/[...path]?__p=$1" }
   ],
   "headers": [
     {

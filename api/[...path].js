@@ -118,6 +118,36 @@ module.exports = async function handler(req, res) {
 
   const configured = String(config.panel_backend_url).replace(/\/+$/, '');
 
+  /* ---------------- rebuild the real upstream path ----------------
+   * vercel.json humein /api/[...path]?__p=auth/guest par rewrite karta hai.
+   * Yahan se asli path (/api/auth/guest) + asli query string wapas banate
+   * hain, taake panel ko bilkul wohi request jaye jo user ne bheji thi.
+   */
+  let upstreamPath = '/api';
+  let upstreamQuery = '';
+
+  const rawUrl = String(req.url || '');
+  const qIndex = rawUrl.indexOf('?');
+  const urlPath = qIndex === -1 ? rawUrl : rawUrl.slice(0, qIndex);
+  const urlQuery = qIndex === -1 ? '' : rawUrl.slice(qIndex + 1);
+
+  const captured = (req.query && (req.query.__p || req.query.path)) || null;
+
+  if (captured) {
+    const tail = Array.isArray(captured) ? captured.join('/') : String(captured);
+    upstreamPath = `/api/${tail}`;
+    // query string: __p hata kar baqi params rakho
+    const params = new URLSearchParams(urlQuery);
+    params.delete('__p');
+    params.delete('path');
+    upstreamQuery = params.toString();
+  } else if (urlPath.startsWith('/api')) {
+    upstreamPath = urlPath;
+    upstreamQuery = urlQuery;
+  }
+
+  const upstreamUrl = upstreamQuery ? `${upstreamPath}?${upstreamQuery}` : upstreamPath;
+
   const headers = {};
   for (const [key, value] of Object.entries(req.headers)) {
     if (HOP_BY_HOP.has(key.toLowerCase())) continue;
@@ -144,7 +174,7 @@ module.exports = async function handler(req, res) {
     const timer = setTimeout(() => controller.abort(), 25000);
 
     try {
-      const upstream = await fetch(`${backend}${req.url}`, {
+      const upstream = await fetch(`${backend}${upstreamUrl}`, {
         method: req.method,
         headers,
         body,
