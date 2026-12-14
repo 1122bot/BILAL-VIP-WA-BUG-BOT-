@@ -73,15 +73,11 @@
 
           <form id="pairForm" novalidate>
             <div class="field">
-              <label class="field__label" for="phoneInput">WhatsApp Number</label>
+              <label class="field__label" for="phoneInput">WhatsApp Number <span class="field__hint">(country code ke sath)</span></label>
               <div class="input-row">
                 <div class="input-shell" id="phoneShell">
-                  <div class="cc-simple">
-                    <select id="countrySelect" class="cc-simple__select" aria-label="Country code"></select>
-                    <svg class="cc-simple__caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
-                  </div>
-                  <input id="phoneInput" type="tel" inputmode="numeric" autocomplete="tel-national"
-                         placeholder="300 1234567" maxlength="16" aria-label="WhatsApp number" />
+                  <input id="phoneInput" type="tel" inputmode="numeric" autocomplete="tel"
+                         placeholder="923001234567" maxlength="18" aria-label="WhatsApp number with country code" />
                 </div>
               </div>
             </div>
