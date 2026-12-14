@@ -8,11 +8,17 @@
  *
  *  Panel badalna ho? Sirf config.json update karein — Vercel same rahega.
  *
+ *  SMART SCHEME FALLBACK:
+ *    Agar config.json mein https:// likha ho lekin panel sirf plain HTTP
+ *    serve karta ho (Pterodactyl allocations aksar aisa hi hote hain),
+ *    to ye function khud hi http:// par retry kar leta hai — aur ulta
+ *    bhi. Is liye scheme ghalat hone se site kabhi band nahi hogi.
+ *
  *  Flow:
  *    1. GitHub raw config.json  ->  panel_backend_url + api_secret
  *    2. POST <panel>/api/auth/guest   (free mode ON ho to guest token)
  *    3. POST <panel>/api/pair         (Bearer guest token + phoneNumber)
- *    4. { status: true, code: "ABCD-1EFG" }  wapas
+ *    4. { status: true, code: "ABCD1EFG" }  wapas
  * =====================================================================
  */
 
@@ -49,6 +55,13 @@ function normalizePhone(input) {
   const digits = String(input).replace(/[^\d]/g, '');
   if (digits.length < 8 || digits.length > 15) return null;
   return digits;
+}
+
+/** https://x  <->  http://x */
+function altScheme(url) {
+  if (url.startsWith('https://')) return 'http://' + url.slice('https://'.length);
+  if (url.startsWith('http://')) return 'https://' + url.slice('http://'.length);
+  return null;
 }
 
 async function loadConfig() {
@@ -89,20 +102,85 @@ async function panelRequest(url, options = {}, timeoutMs = 25000) {
   }
 }
 
+/* ---------------- working-base memory (per warm lambda) ---------------- */
+// Ek hi warm instance mein dobara probe na ho, is liye yaad rakhte hain.
+let WORKING = null; // { configured, base, at }
+const WORKING_TTL = 5 * 60 * 1000;
+
+/**
+ * Panel ko call karo. Network-level failure (DNS / TLS / refused) par
+ * doosri scheme se khud retry ho jata hai.
+ * Return: { response, base }
+ */
+async function panelCall(configuredBase, pathname, options, timeoutMs = 25000) {
+  const order = [];
+
+  if (WORKING && WORKING.configured === configuredBase && Date.now() - WORKING.at < WORKING_TTL) {
+    order.push(WORKING.base);
+  }
+  if (!order.includes(configuredBase)) order.push(configuredBase);
+  const alt = altScheme(configuredBase);
+  if (alt && !order.includes(alt)) order.push(alt);
+
+  let lastError = null;
+
+  for (const base of order) {
+    try {
+      const response = await panelRequest(`${base}${pathname}`, options, timeoutMs);
+      WORKING = { configured: configuredBase, base, at: Date.now() };
+      return { response, base };
+    } catch (err) {
+      lastError = err;
+      // Timeout par scheme badalne ka faida nahi (double wait ho jayega)
+      if (err.name === 'AbortError') throw err;
+      // Network error -> agli scheme try karo
+    }
+  }
+
+  throw lastError || new Error('Panel unreachable');
+}
+
 /* --------------------------- handler ----------------------------- */
 module.exports = async function handler(req, res) {
   setNoCache(res);
 
   if (req.method === 'OPTIONS') return res.status(204).end();
 
-  // Health check: /api/health  ya  /api/pair?health=1
+  /* ---------------------- health / diagnostics ---------------------- */
+  // /api/health  ya  /api/pair?health=1
+  // Ye sirf "main zinda hoon" nahi batata — panel tak pohanch bhi test karta hai.
   if (req.query.health || String(req.url).includes('/api/health')) {
-    return json(res, 200, {
+    const report = {
       status: true,
       service: 'BILAL VIP BOT Pairing Proxy',
       config_url: CONFIG_URL,
       time: new Date().toISOString(),
-    });
+    };
+
+    try {
+      const config = await loadConfig();
+      const configured = String(config.panel_backend_url).replace(/\/+$/, '');
+      report.panel_configured = configured;
+
+      try {
+        const { response, base } = await panelCall(configured, '/api/public-config', { method: 'GET' }, 8000);
+        report.panel_reachable = true;
+        report.panel_base_used = base;
+        report.panel_http_status = response.status;
+        if (base !== configured) {
+          report.warning = `config.json mein ${configured} likha hai lekin panel ${base} par jawab de raha hai. config.json update kar lein.`;
+        }
+        const data = await response.json().catch(() => null);
+        if (data) report.panel_free_mode = data.freeMode === true;
+      } catch (err) {
+        report.panel_reachable = false;
+        report.panel_error = err.message;
+      }
+    } catch (err) {
+      report.config_error = err.message;
+    }
+
+    return json(res, 200, report);
   }
 
   if (req.method !== 'POST' && req.method !== 'GET') {
@@ -142,14 +220,18 @@ module.exports = async function handler(req, res) {
 
   try {
     /* ---------------- 2) guest session (free mode gate) ---------------- */
-    const guestResponse = await panelRequest(`${backend}/api/auth/guest`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': 'BILAL-VIP-BOT-Pairing/1.0',
-      },
-      body: '{}',
-    });
+    const { response: guestResponse, base: usedBase } = await panelCall(
+      backend,
+      '/api/auth/guest',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': 'BILAL-VIP-BOT-Pairing/1.0',
+        },
+        body: '{}',
+      }
+    );
 
     const guest = await guestResponse.json().catch(() => ({}));
 
@@ -160,7 +242,7 @@ module.exports = async function handler(req, res) {
         error: 'PANEL_NOT_READY',
         message:
           'Is panel par BILAL VIP BOT script abhi deploy nahi hai (ya koi doosri app chal rahi hai). Panel par script start karein.',
-        panel: backend,
+        panel: usedBase,
       });
     }
 
@@ -185,7 +267,7 @@ module.exports = async function handler(req, res) {
     }
 
     /* ---------------- 3) pairing code ---------------- */
-    const pairResponse = await panelRequest(`${backend}/api/pair`, {
+    const pairResponse = await panelRequest(`${usedBase}/api/pair`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -211,7 +293,7 @@ module.exports = async function handler(req, res) {
       code: data.pairingCode,
       pairingCode: data.pairingCode,
       brand: config.brand_name || 'BILAL VIP BOT',
-      panel: backend,
+      panel: usedBase,
     });
   } catch (err) {
     const isTimeout = err.name === 'AbortError';
@@ -220,8 +302,9 @@ module.exports = async function handler(req, res) {
       error: isTimeout ? 'PANEL_TIMEOUT' : 'PANEL_UNREACHABLE',
       message: isTimeout
         ? 'Panel ne time par jawab nahi diya. Panel running hai ya nahi check karein.'
-        : 'Active panel offline hai ya URL ghalat hai. config.json mein panel_backend_url update karein.',
+        : 'Panel se connection nahi bana. Panel online hai? config.json ka panel_backend_url check karein (http:// ya https://).',
       detail: err.message,
+      panel: backend,
     });
   }
 };

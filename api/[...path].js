@@ -11,6 +11,9 @@
  *
  *  User ka Authorization header as-is forward hota hai, is liye guest /
  *  access-key / admin login sab pehle ki tarah kaam karte hain.
+ *
+ *  SMART SCHEME FALLBACK: config.json mein scheme ghalat ho (https vs
+ *  http) to ye function khud doosri scheme par retry kar leta hai.
  * =====================================================================
  */
 
@@ -46,6 +49,12 @@ const HOP_BY_HOP = new Set([
   'x-vercel-forwarded-for',
 ]);
 
+function altScheme(url) {
+  if (url.startsWith('https://')) return 'http://' + url.slice('https://'.length);
+  if (url.startsWith('http://')) return 'https://' + url.slice('http://'.length);
+  return null;
+}
+
 async function loadConfig() {
   const response = await fetch(`${CONFIG_URL}?t=${Date.now()}`, {
     headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
@@ -69,6 +78,10 @@ async function readRawBody(req) {
   for await (const chunk of req) chunks.push(chunk);
   return chunks.length ? Buffer.concat(chunks) : undefined;
 }
+
+/* ---------------- working-base memory (per warm lambda) ---------------- */
+let WORKING = null; // { configured, base, at }
+const WORKING_TTL = 5 * 60 * 1000;
 
 module.exports = async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
@@ -103,8 +116,7 @@ module.exports = async function handler(req, res) {
     );
   }
 
-  const backend = String(config.panel_backend_url).replace(/\/+$/, '');
-  const targetUrl = `${backend}${req.url}`;
+  const configured = String(config.panel_backend_url).replace(/\/+$/, '');
 
   const headers = {};
   for (const [key, value] of Object.entries(req.headers)) {
@@ -114,59 +126,82 @@ module.exports = async function handler(req, res) {
   // Panel-side service identification (future use / logging)
   if (config.api_secret) headers['x-api-secret'] = config.api_secret;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25000);
+  const body = ['GET', 'HEAD'].includes(req.method) ? undefined : await readRawBody(req);
 
-  try {
-    const body = ['GET', 'HEAD'].includes(req.method) ? undefined : await readRawBody(req);
-
-    const upstream = await fetch(targetUrl, {
-      method: req.method,
-      headers,
-      body,
-      redirect: 'manual',
-      signal: controller.signal,
-    });
-
-    const buffer = Buffer.from(await upstream.arrayBuffer());
-    const contentType = upstream.headers.get('content-type') || '';
-
-    // Panel par hamari script deploy nahi hai (ya galat app chal rahi hai):
-    // Express ka HTML 404 aata hai. Usay saaf JSON error mein badal dete hain.
-    if (upstream.status === 404 && /text\/html/i.test(contentType)) {
-      res.status(503);
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.setHeader('X-Panel-Backend', backend);
-      return res.end(
-        JSON.stringify({
-          status: false,
-          error: 'PANEL_NOT_READY',
-          message:
-            'Is panel par BILAL VIP BOT script abhi deploy nahi hai (ya koi doosri app chal rahi hai). Panel par script start karein.',
-          panel: backend,
-        })
-      );
-    }
-
-    res.status(upstream.status);
-    if (contentType) res.setHeader('Content-Type', contentType);
-    res.setHeader('X-Panel-Backend', backend);
-    res.end(buffer);
-  } catch (err) {
-    const isTimeout = err.name === 'AbortError';
-    res.status(502);
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.end(
-      JSON.stringify({
-        status: false,
-        error: isTimeout ? 'PANEL_TIMEOUT' : 'PANEL_UNREACHABLE',
-        message: isTimeout
-          ? 'Panel ne time par jawab nahi diya.'
-          : 'Active panel offline hai ya URL ghalat hai. config.json update karein.',
-        detail: err.message,
-      })
-    );
-  } finally {
-    clearTimeout(timer);
+  // Try order: pehle jo pehle chal chuka hai, phir config wala, phir doosri scheme
+  const order = [];
+  if (WORKING && WORKING.configured === configured && Date.now() - WORKING.at < WORKING_TTL) {
+    order.push(WORKING.base);
   }
+  if (!order.includes(configured)) order.push(configured);
+  const alt = altScheme(configured);
+  if (alt && !order.includes(alt)) order.push(alt);
+
+  let lastError = null;
+
+  for (const backend of order) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 25000);
+
+    try {
+      const upstream = await fetch(`${backend}${req.url}`, {
+        method: req.method,
+        headers,
+        body,
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+
+      const buffer = Buffer.from(await upstream.arrayBuffer());
+      const contentType = upstream.headers.get('content-type') || '';
+
+      WORKING = { configured, base: backend, at: Date.now() };
+
+      // Panel par hamari script deploy nahi hai (ya galat app chal rahi hai):
+      // Express ka HTML 404 aata hai. Usay saaf JSON error mein badal dete hain.
+      if (upstream.status === 404 && /text\/html/i.test(contentType)) {
+        res.status(503);
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('X-Panel-Backend', backend);
+        return res.end(
+          JSON.stringify({
+            status: false,
+            error: 'PANEL_NOT_READY',
+            message:
+              'Is panel par BILAL VIP BOT script abhi deploy nahi hai (ya koi doosri app chal rahi hai). Panel par script start karein.',
+            panel: backend,
+          })
+        );
+      }
+
+      res.status(upstream.status);
+      if (contentType) res.setHeader('Content-Type', contentType);
+      res.setHeader('X-Panel-Backend', backend);
+      return res.end(buffer);
+    } catch (err) {
+      lastError = err;
+      // Timeout: doosri scheme par retry karne ka faida nahi
+      if (err.name === 'AbortError') break;
+      // Network error (DNS / TLS / refused) -> agli scheme try karo
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const err = lastError || new Error('Panel unreachable');
+  const isTimeout = err.name === 'AbortError';
+  res.status(502);
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('X-Panel-Backend', configured);
+  res.end(
+    JSON.stringify({
+      status: false,
+      error: isTimeout ? 'PANEL_TIMEOUT' : 'PANEL_UNREACHABLE',
+      message: isTimeout
+        ? 'Panel ne time par jawab nahi diya.'
+        : 'Panel se connection nahi bana. Panel online hai? config.json ka panel_backend_url check karein (http:// ya https://).',
+      detail: err.message,
+      panel: configured,
+    })
+  );
 };
