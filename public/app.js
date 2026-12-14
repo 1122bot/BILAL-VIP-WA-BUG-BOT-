@@ -69,13 +69,7 @@
   /* ------------------------------- dom -------------------------------- */
   const $ = (id) => document.getElementById(id);
 
-  const cc          = $("cc");
-  const ccBtn       = $("ccBtn");
-  const ccFlag      = $("ccFlag");
-  const ccCode      = $("ccCode");
-  const ccPanel     = $("ccPanel");
-  const ccSearch    = $("ccSearch");
-  const ccList      = $("ccList");
+  const countrySelect = $("countrySelect");
   const phoneInput  = $("phoneInput");
   const phoneShell  = $("phoneShell");
   const pairForm    = $("pairForm");
@@ -92,75 +86,23 @@
   let busy = false;
   let lastCode = "";
 
-  /* ---------------------------- country picker ------------------------ */
-  function renderList(filter) {
-    const q = (filter || "").trim().toLowerCase();
-    const items = COUNTRIES.filter(
-      (c) =>
-        !q ||
-        c.name.toLowerCase().includes(q) ||
-        c.dial.includes(q.replace(/\+/g, "")) ||
-        c.iso.toLowerCase() === q
-    );
-
-    ccList.innerHTML = "";
-
-    if (!items.length) {
-      const empty = document.createElement("div");
-      empty.className = "empty";
-      empty.style.padding = "22px 10px";
-      empty.textContent = "No country found";
-      ccList.appendChild(empty);
-      return;
-    }
-
-    items.forEach((c) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "cc__item" + (c.iso === selected.iso ? " is-active" : "");
-      btn.setAttribute("role", "option");
-      btn.innerHTML =
-        '<span class="cc__flag">' + c.flag + "</span>" +
-        "<span>" + c.name + "</span>" +
-        '<span class="dial">+' + c.dial + "</span>";
-      btn.addEventListener("click", () => {
-        selected = c;
-        ccFlag.textContent = c.flag;
-        ccCode.textContent = "+" + c.dial;
-        closePicker();
-        phoneInput.focus();
-      });
-      ccList.appendChild(btn);
+  /* ------------------------- country select (simple) ------------------ */
+  function initCountrySelect() {
+    if (!countrySelect) return;
+    countrySelect.innerHTML = "";
+    COUNTRIES.forEach((c) => {
+      const opt = document.createElement("option");
+      opt.value = c.iso;
+      opt.textContent = c.flag + " +" + c.dial;
+      countrySelect.appendChild(opt);
+    });
+    countrySelect.value = selected.iso;
+    countrySelect.addEventListener("change", () => {
+      const found = COUNTRIES.find((c) => c.iso === countrySelect.value);
+      if (found) selected = found;
+      phoneShell.classList.remove("is-invalid");
     });
   }
-
-  function openPicker() {
-    cc.classList.add("is-open");
-    ccBtn.setAttribute("aria-expanded", "true");
-    ccSearch.value = "";
-    renderList("");
-    setTimeout(() => ccSearch.focus(), 60);
-  }
-
-  function closePicker() {
-    cc.classList.remove("is-open");
-    ccBtn.setAttribute("aria-expanded", "false");
-  }
-
-  ccBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    cc.classList.contains("is-open") ? closePicker() : openPicker();
-  });
-
-  ccSearch.addEventListener("input", () => renderList(ccSearch.value));
-
-  document.addEventListener("click", (e) => {
-    if (!cc.contains(e.target)) closePicker();
-  });
-
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closePicker();
-  });
 
   /* --------------------------- phone input ---------------------------- */
   phoneInput.addEventListener("input", () => {
@@ -358,6 +300,9 @@
       setBusy(false);
     }
   });
+
+  /* ------------------------- country select (simple) ------------------ */
+  initCountrySelect();
 
   /* --------------------------- boot: branding ------------------------- */
   document.getElementById("year").textContent = new Date().getFullYear();

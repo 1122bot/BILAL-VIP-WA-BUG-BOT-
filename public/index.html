@@ -76,16 +76,9 @@
               <label class="field__label" for="phoneInput">WhatsApp Number</label>
               <div class="input-row">
                 <div class="input-shell" id="phoneShell">
-                  <div class="cc" id="cc">
-                    <button type="button" class="cc__btn" id="ccBtn" aria-haspopup="listbox" aria-expanded="false">
-                      <span class="cc__flag" id="ccFlag">🇵🇰</span>
-                      <span class="cc__code" id="ccCode">+92</span>
-                      <svg class="cc__caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
-                    </button>
-                    <div class="cc__panel" id="ccPanel">
-                      <input class="cc__search" id="ccSearch" type="text" placeholder="Search country…" autocomplete="off" />
-                      <div class="cc__list" id="ccList" role="listbox"></div>
-                    </div>
+                  <div class="cc-simple">
+                    <select id="countrySelect" class="cc-simple__select" aria-label="Country code"></select>
+                    <svg class="cc-simple__caret" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
                   </div>
                   <input id="phoneInput" type="tel" inputmode="numeric" autocomplete="tel-national"
                          placeholder="300 1234567" maxlength="16" aria-label="WhatsApp number" />

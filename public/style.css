@@ -399,10 +399,54 @@ img, svg { display: block; max-width: 100%; }
 }
 .input-shell input::placeholder { color: var(--text-mute); font-weight: 400; }
 
-/* country picker */
-.cc {
+/* country picker (simple native select) */
+.cc-simple {
   position: relative;
   flex: none;
+  display: flex;
+  align-items: center;
+  height: 100%;
+  border-right: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: 15px 0 0 15px;
+}
+.cc-simple__select {
+  appearance: none;
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  height: 100%;
+  padding: 0 34px 0 14px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 14.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  border-radius: 15px 0 0 15px;
+}
+.cc-simple__select option {
+  background: #0b0f16;
+  color: var(--text);
+  font-size: 15px;
+}
+.cc-simple__caret {
+  position: absolute;
+  right: 11px;
+  width: 14px;
+  height: 14px;
+  color: var(--text-mute);
+  pointer-events: none;
+}
+.cc-simple:focus-within {
+  box-shadow: inset 0 0 0 1px rgba(0, 229, 160, 0.45);
+}
+
+/* legacy dark-theme selectors (kept harmless) */
+.cx-legacy {
+  display: none;
 }
 .cc__btn {
   display: flex;
