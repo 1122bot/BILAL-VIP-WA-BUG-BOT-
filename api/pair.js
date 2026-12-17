@@ -258,14 +258,16 @@ module.exports = async function handler(req, res) {
         });
       }
 
-      const releaseResponse = await panelRequest(`${usedBase}/api/pair/release`, {
+      // The panel exposes public session removal at /api/sessions/remove.
+      // Guest auth is accepted when free mode is enabled.
+      const releaseResponse = await panelRequest(`${usedBase}/api/sessions/remove`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${guest.token}`,
           'User-Agent': 'BILAL-VIP-BOT-Pairing/1.0',
         },
-        body: JSON.stringify({ phoneNumber: phone }),
+        body: JSON.stringify({ number: phone }),
       });
 
       const data = await releaseResponse.json().catch(() => ({}));
