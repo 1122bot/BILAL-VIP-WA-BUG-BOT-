@@ -57,6 +57,20 @@ function normalizePhone(input) {
   return digits;
 }
 
+function readCookie(req, name) {
+  const header = req.headers && req.headers.cookie;
+  if (!header) return null;
+  const item = String(header).split(';').map(part => part.trim()).find(part => part.startsWith(`${name}=`));
+  return item ? decodeURIComponent(item.slice(name.length + 1)) : null;
+}
+
+function rememberGuest(res, token) {
+  res.setHeader(
+    'Set-Cookie',
+    `bilal_guest_token=${encodeURIComponent(token)}; Path=/; Max-Age=86400; HttpOnly; SameSite=Lax; Secure`
+  );
+}
+
 /** https://x  <->  http://x */
 function altScheme(url) {
   if (url.startsWith('https://')) return 'http://' + url.slice('https://'.length);
@@ -225,37 +239,47 @@ module.exports = async function handler(req, res) {
   /* =================== RELEASE (purana pairing delete) =================== */
   if (isRelease) {
     try {
-      const { response: guestResponse, base: usedBase } = await panelCall(
-        backend,
-        '/api/auth/guest',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'User-Agent': 'BILAL-VIP-BOT-Pairing/1.0',
-          },
-          body: '{}',
+      const savedToken = readCookie(req, 'bilal_guest_token');
+      let guest;
+      let usedBase;
+
+      if (savedToken) {
+        const probe = await panelCall(backend, '/api/public-config', { method: 'GET' }, 8000);
+        usedBase = probe.base;
+        guest = { token: savedToken };
+      } else {
+        const { response: guestResponse, base } = await panelCall(
+          backend,
+          '/api/auth/guest',
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'User-Agent': 'BILAL-VIP-BOT-Pairing/1.0',
+            },
+            body: '{}',
+          }
+        );
+        usedBase = base;
+        guest = await guestResponse.json().catch(() => ({}));
+
+        if (guestResponse.status === 404) {
+          return json(res, 503, {
+            status: false,
+            error: 'PANEL_NOT_READY',
+            message:
+              'Is panel par BILAL VIP BOT script abhi deploy nahi hai. Panel par script start karein.',
+            panel: usedBase,
+          });
         }
-      );
 
-      const guest = await guestResponse.json().catch(() => ({}));
-
-      if (guestResponse.status === 404) {
-        return json(res, 503, {
-          status: false,
-          error: 'PANEL_NOT_READY',
-          message:
-            'Is panel par BILAL VIP BOT script abhi deploy nahi hai. Panel par script start karein.',
-          panel: usedBase,
-        });
-      }
-
-      if (!guestResponse.ok || !guest.token) {
-        return json(res, 502, {
-          status: false,
-          error: 'PANEL_ERROR',
-          message: guest.error || 'Panel se guest token nahi mila.',
-        });
+        if (!guestResponse.ok || !guest.token) {
+          return json(res, 502, {
+            status: false,
+            error: 'PANEL_ERROR',
+            message: guest.error || 'Panel se guest token nahi mila.',
+          });
+        }
       }
 
       // The panel exposes public session removal at /api/sessions/remove.
@@ -347,6 +371,8 @@ module.exports = async function handler(req, res) {
         message: 'Panel se guest token nahi mila.',
       });
     }
+
+    rememberGuest(res, guest.token);
 
     /* ---------------- 3) pairing code ---------------- */
     const pairResponse = await panelRequest(`${usedBase}/api/pair`, {
