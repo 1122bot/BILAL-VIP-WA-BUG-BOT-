@@ -1123,6 +1123,7 @@ select.mini:focus { border-color: rgba(0, 229, 160, 0.5); }
   .hero__lead { font-size: 15px; }
   .btn--ghost .btn-label { display: none; }
   .btn--ghost { width: 44px; padding: 0; border-radius: 12px; }
+  .btn--ghost.delete-pair-btn { width: 100%; padding: 0 20px; border-radius: 16px; }
   .code-box { flex-direction: column; gap: 10px; }
   .code-box__copy { margin-left: 0; }
   .panel__head, .panel__body { padding-left: 16px; padding-right: 16px; }
