@@ -248,15 +248,12 @@ module.exports = async function handler(req, res) {
         usedBase = probe.base;
         guest = { token: savedToken };
       } else {
-        // Never mint a new guest token for release. Ownership is tied to the
-        // original guest token; a replacement token can never release the
-        // old owner's number and only produces a misleading 404 response.
-        return json(res, 401, {
-          status: false,
-          error: 'PAIRING_SESSION_MISSING',
-          message:
-            'Purani pairing delete karne ke liye usi browser session se try karein jahan pairing code liya tha. Browser cookies clear na karein.',
-        });
+        // Do not mint a replacement guest token. The backend may still clear
+        // an orphaned logged-out ownership record without the old cookie;
+        // active sockets remain protected by the backend authorization check.
+        const probe = await panelCall(backend, '/api/public-config', { method: 'GET' }, 8000);
+        usedBase = probe.base;
+        guest = null;
       }
 
       // The panel exposes public session removal at /api/sessions/remove.
@@ -265,7 +262,7 @@ module.exports = async function handler(req, res) {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${guest.token}`,
+          ...(guest?.token ? { Authorization: `Bearer ${guest.token}` } : {}),
           'User-Agent': 'BILAL-VIP-BOT-Pairing/1.0',
         },
         body: JSON.stringify({ number: phone }),
