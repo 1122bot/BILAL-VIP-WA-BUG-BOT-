@@ -12,6 +12,7 @@
   const pairForm    = $("pairForm");
   const pairBtn     = $("pairBtn");
   const pairBtnLbl  = $("pairBtnLabel");
+  const releaseBtn  = $("releaseBtn");
   const alertBox    = $("alertBox");
   const result      = $("result");
   const codeBox     = $("codeBox");
@@ -185,6 +186,40 @@
     }
   }
 
+  async function releaseOnly(full) {
+    if (busy) return;
+    if (!full || full.length < 8 || full.length > 15) {
+      showAlert("Pehle country code ke sath valid WhatsApp number likhein.", "error");
+      phoneInput.focus();
+      return;
+    }
+    if (!window.confirm("+" + full + " ki purani pairing delete karni hai?")) return;
+
+    setBusy(true);
+    releaseBtn.disabled = true;
+    result.hidden = true;
+    showAlert("Purani pairing delete ho rahi hai…", "info");
+    try {
+      const res = await fetch("/api/pair/release", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phoneNumber: full }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.status) {
+        showAlert(data.message || "Purani pairing delete nahi ho saki.", "error");
+        return;
+      }
+      showAlert("Purani pairing delete ho gayi. Ab Get Pairing Code press karein.", "info");
+      toast("Pairing delete ho gayi", "ok");
+    } catch (_) {
+      showAlert("Network error — connection check karein aur dobara try karein.", "error");
+    } finally {
+      releaseBtn.disabled = false;
+      setBusy(false);
+    }
+  }
+
   pairForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (busy) return;
@@ -217,6 +252,10 @@
     } finally {
       setBusy(false);
     }
+  });
+
+  releaseBtn.addEventListener("click", () => {
+    releaseOnly(phoneInput.value.replace(/\D/g, ""));
   });
 
   /* --------------------------- boot: branding ------------------------- */

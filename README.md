@@ -93,6 +93,7 @@ Sub-users ko password ki zaroorat nahi — wo sirf pairing page use karte hain.
 | Method | Path | Kaam |
 |---|---|---|
 | `POST` | `/api/pair` | `{ phoneNumber }` → `{ pairingCode }` |
+| `POST` | `/api/pair/release` | `{ phoneNumber }` → purani pairing delete, phir number dobara pair ho sakta hai |
 | `GET` | `/api/public-config` | free mode + community links |
 | `POST` | `/api/auth/guest` | guest token (free mode ON ho to) |
 | `POST` | `/api/auth/admin-login` | `{ secret }` → admin token |
