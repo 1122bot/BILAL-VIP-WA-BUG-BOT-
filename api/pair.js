@@ -248,38 +248,15 @@ module.exports = async function handler(req, res) {
         usedBase = probe.base;
         guest = { token: savedToken };
       } else {
-        const { response: guestResponse, base } = await panelCall(
-          backend,
-          '/api/auth/guest',
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'User-Agent': 'BILAL-VIP-BOT-Pairing/1.0',
-            },
-            body: '{}',
-          }
-        );
-        usedBase = base;
-        guest = await guestResponse.json().catch(() => ({}));
-
-        if (guestResponse.status === 404) {
-          return json(res, 503, {
-            status: false,
-            error: 'PANEL_NOT_READY',
-            message:
-              'Is panel par BILAL VIP BOT script abhi deploy nahi hai. Panel par script start karein.',
-            panel: usedBase,
-          });
-        }
-
-        if (!guestResponse.ok || !guest.token) {
-          return json(res, 502, {
-            status: false,
-            error: 'PANEL_ERROR',
-            message: guest.error || 'Panel se guest token nahi mila.',
-          });
-        }
+        // Never mint a new guest token for release. Ownership is tied to the
+        // original guest token; a replacement token can never release the
+        // old owner's number and only produces a misleading 404 response.
+        return json(res, 401, {
+          status: false,
+          error: 'PAIRING_SESSION_MISSING',
+          message:
+            'Purani pairing delete karne ke liye usi browser session se try karein jahan pairing code liya tha. Browser cookies clear na karein.',
+        });
       }
 
       // The panel exposes public session removal at /api/sessions/remove.

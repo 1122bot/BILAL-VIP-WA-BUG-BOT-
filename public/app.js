@@ -123,6 +123,7 @@
   async function doPair(full) {
     const res = await fetch("/api/pair", {
       method: "POST",
+      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ phoneNumber: full }),
     });
@@ -165,6 +166,7 @@
     try {
       const res = await fetch("/api/pair/release", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ phoneNumber: full }),
       });
@@ -202,6 +204,7 @@
     try {
       const res = await fetch("/api/pair/release", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ phoneNumber: full }),
       });
