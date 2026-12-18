@@ -14,11 +14,19 @@
  *    to ye function khud hi http:// par retry kar leta hai — aur ulta
  *    bhi. Is liye scheme ghalat hone se site kabhi band nahi hogi.
  *
- *  Flow:
- *    1. GitHub raw config.json  ->  panel_backend_url + api_secret
- *    2. POST <panel>/api/auth/guest   (free mode ON ho to guest token)
- *    3. POST <panel>/api/pair         (Bearer guest token + phoneNumber)
- *    4. { status: true, code: "ABCD1EFG" }  wapas
+ *  GUEST SESSION REUSE (delete-pairing fix):
+ *    Pehle har "Get Pairing Code" par naya guest account banta tha aur
+ *    cookie overwrite ho jati thi. Is se number purane guest ke paas
+ *    phans jata tha aur "Delete old pairing" naye token ke sath
+ *    "This number is not assigned to your account" deta tha.
+ *    Ab: agar browser ke paas guest token pehle se hai to wohi reuse
+ *    hota hai (sirf invalid/expired hone par naya banta hai). Is se
+ *    jo guest number pair karta hai wohi usay delete bhi kar sakta hai.
+ *
+ *  RELEASE FALLBACK:
+ *    1) cookie wale guest token se /api/sessions/remove
+ *    2) agar woh "not assigned / not owner" de to bina token ke
+ *       (orphan/stale cleanup) dobara try
  * =====================================================================
  */
 
@@ -32,6 +40,9 @@ const CONFIG_PATH = process.env.CONFIG_PATH || 'config.json';
 const CONFIG_URL =
   process.env.CONFIG_URL ||
   `https://raw.githubusercontent.com/${GITHUB_OWNER}/${GITHUB_REPO}/${GITHUB_BRANCH}/${CONFIG_PATH}`;
+
+const UA = 'BILAL-VIP-BOT-Pairing/1.0';
+const GUEST_COOKIE = 'bilal_guest_token';
 
 /* --------------------------- helpers ----------------------------- */
 function setNoCache(res) {
@@ -60,14 +71,24 @@ function normalizePhone(input) {
 function readCookie(req, name) {
   const header = req.headers && req.headers.cookie;
   if (!header) return null;
-  const item = String(header).split(';').map(part => part.trim()).find(part => part.startsWith(`${name}=`));
+  const item = String(header)
+    .split(';')
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(`${name}=`));
   return item ? decodeURIComponent(item.slice(name.length + 1)) : null;
 }
 
 function rememberGuest(res, token) {
   res.setHeader(
     'Set-Cookie',
-    `bilal_guest_token=${encodeURIComponent(token)}; Path=/; Max-Age=86400; HttpOnly; SameSite=Lax; Secure`
+    `${GUEST_COOKIE}=${encodeURIComponent(token)}; Path=/; Max-Age=86400; HttpOnly; SameSite=Lax; Secure`
+  );
+}
+
+function clearGuest(res) {
+  res.setHeader(
+    'Set-Cookie',
+    `${GUEST_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`
   );
 }
 
@@ -83,7 +104,7 @@ async function loadConfig() {
     headers: {
       'Cache-Control': 'no-cache',
       Pragma: 'no-cache',
-      'User-Agent': 'BILAL-VIP-BOT-Pairing/1.0',
+      'User-Agent': UA,
     },
     cache: 'no-store',
   });
@@ -117,7 +138,6 @@ async function panelRequest(url, options = {}, timeoutMs = 25000) {
 }
 
 /* ---------------- working-base memory (per warm lambda) ---------------- */
-// Ek hi warm instance mein dobara probe na ho, is liye yaad rakhte hain.
 let WORKING = null; // { configured, base, at }
 const WORKING_TTL = 5 * 60 * 1000;
 
@@ -154,6 +174,92 @@ async function panelCall(configuredBase, pathname, options, timeoutMs = 25000) {
   throw lastError || new Error('Panel unreachable');
 }
 
+/**
+ * panelCall + JSON parse + base. Har panel call isi se hoti hai.
+ */
+async function callPanel(backend, pathname, options, timeoutMs = 25000) {
+  const { response, base } = await panelCall(backend, pathname, options, timeoutMs);
+  const contentType = response.headers.get('content-type') || '';
+  let data = null;
+  let text = '';
+  try {
+    text = await response.text();
+    data = text ? JSON.parse(text) : null;
+  } catch (_) {
+    data = null;
+  }
+  return { response, base, data, text, contentType };
+}
+
+function isHtmlResponse(result) {
+  return /text\/html/i.test(result.contentType || '') || /^\s*<!doctype html/i.test(result.text || '');
+}
+
+/** Number kisi aur guest ke paas hai? (pair ya release dono ka error) */
+function isOwnershipError(result) {
+  if (!result) return false;
+  const data = result.data || {};
+  const code = String(data.code || '').toUpperCase();
+  const msg = String(data.error || data.message || '');
+  return (
+    code === 'NUMBER_TAKEN' ||
+    code === 'NUMBER_CONNECTED' ||
+    code === 'NOT_OWNER' ||
+    code === 'NOT_ASSIGNED' ||
+    /already assigned|already connected|already linked|not assigned to your account|not your account|another account/i.test(
+      msg
+    )
+  );
+}
+
+/** Guest token invalid / expired / missing? (naya mint karna chahiye) */
+function isTokenProblem(result) {
+  if (!result) return false;
+  const data = result.data || {};
+  const code = String(data.code || data.error || '').toUpperCase();
+  const msg = String(data.error || data.message || '');
+  return (
+    result.response.status === 401 ||
+    code === 'UNAUTHORIZED' ||
+    code === 'INVALID_TOKEN' ||
+    code === 'TOKEN_EXPIRED' ||
+    code === 'NO_TOKEN' ||
+    /invalid token|token expired|unauthor|login required|guest token/i.test(msg)
+  );
+}
+
+function panelNotReady(res, base) {
+  return json(res, 503, {
+    status: false,
+    error: 'PANEL_NOT_READY',
+    message:
+      'Is panel par BILAL VIP BOT script abhi deploy nahi hai (ya koi doosri app chal rahi hai). Panel par script start karein.',
+    panel: base,
+  });
+}
+
+function pairSuccess(res, data, phone, base, config) {
+  return json(res, 200, {
+    status: true,
+    phone: data.number || phone,
+    code: data.pairingCode,
+    pairingCode: data.pairingCode,
+    brand: config.brand_name || 'BILAL VIP BOT',
+    panel: base,
+  });
+}
+
+function pairFailure(res, result) {
+  const data = (result && result.data) || {};
+  const status = result ? result.response.status : 502;
+  return json(res, status >= 400 ? status : 502, {
+    status: false,
+    error: data.error || data.code || 'PAIRING_FAILED',
+    code: data.code || null,
+    message: data.error || data.message || 'Pairing code generate nahi ho saka. Dobara try karein.',
+  });
+}
+
 /* --------------------------- handler ----------------------------- */
 module.exports = async function handler(req, res) {
   setNoCache(res);
@@ -161,8 +267,6 @@ module.exports = async function handler(req, res) {
   if (req.method === 'OPTIONS') return res.status(204).end();
 
   /* ---------------------- health / diagnostics ---------------------- */
-  // /api/health  ya  /api/pair?health=1
-  // Ye sirf "main zinda hoon" nahi batata — panel tak pohanch bhi test karta hai.
   if (req.query.health || String(req.url).includes('/api/health')) {
     const report = {
       status: true,
@@ -177,15 +281,14 @@ module.exports = async function handler(req, res) {
       report.panel_configured = configured;
 
       try {
-        const { response, base } = await panelCall(configured, '/api/public-config', { method: 'GET' }, 8000);
+        const probe = await callPanel(configured, '/api/public-config', { method: 'GET' }, 8000);
         report.panel_reachable = true;
-        report.panel_base_used = base;
-        report.panel_http_status = response.status;
-        if (base !== configured) {
-          report.warning = `config.json mein ${configured} likha hai lekin panel ${base} par jawab de raha hai. config.json update kar lein.`;
+        report.panel_base_used = probe.base;
+        report.panel_http_status = probe.response.status;
+        if (probe.base !== configured) {
+          report.warning = `config.json mein ${configured} likha hai lekin panel ${probe.base} par jawab de raha hai. config.json update kar lein.`;
         }
-        const data = await response.json().catch(() => null);
-        if (data) report.panel_free_mode = data.freeMode === true;
+        if (probe.data) report.panel_free_mode = probe.data.freeMode === true;
       } catch (err) {
         report.panel_reachable = false;
         report.panel_error = err.message;
@@ -206,8 +309,13 @@ module.exports = async function handler(req, res) {
   }
 
   // Release mode: /api/pair/release  ->  /api/pair?action=release
+  const reqUrl = String(req.url || '');
+  const urlQueryIndex = reqUrl.indexOf('?');
+  const urlQuery = urlQueryIndex === -1 ? '' : reqUrl.slice(urlQueryIndex + 1);
   const isRelease =
-    req.query.action === 'release' || String(req.url).includes('/pair/release');
+    (req.query && req.query.action === 'release') ||
+    new URLSearchParams(urlQuery).get('action') === 'release' ||
+    reqUrl.includes('/pair/release');
 
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const rawPhone = body.phone || body.phoneNumber || req.query.phone;
@@ -235,54 +343,100 @@ module.exports = async function handler(req, res) {
   }
 
   const backend = String(config.panel_backend_url).replace(/\/+$/, '');
+  const savedToken = readCookie(req, GUEST_COOKIE);
 
   /* =================== RELEASE (purana pairing delete) =================== */
   if (isRelease) {
     try {
-      const savedToken = readCookie(req, 'bilal_guest_token');
-      let guest;
-      let usedBase;
+      // Attempt order:
+      //   1) cookie wale guest token se (agar hai) -> owner apni session delete kare
+      //   2) bina token ke -> orphaned / stale record cleanup
+      const attempts = [];
+      if (savedToken) attempts.push({ kind: 'owner', token: savedToken });
+      attempts.push({ kind: 'orphan', token: null });
 
-      if (savedToken) {
-        const probe = await panelCall(backend, '/api/public-config', { method: 'GET' }, 8000);
-        usedBase = probe.base;
-        guest = { token: savedToken };
-      } else {
-        // Do not mint a replacement guest token. The backend may still clear
-        // an orphaned logged-out ownership record without the old cookie;
-        // active sockets remain protected by the backend authorization check.
-        const probe = await panelCall(backend, '/api/public-config', { method: 'GET' }, 8000);
-        usedBase = probe.base;
-        guest = null;
+      let last = null;
+      let bestError = null;
+
+      for (const attempt of attempts) {
+        const headers = {
+          'Content-Type': 'application/json',
+          'User-Agent': UA,
+        };
+        if (attempt.token) headers.Authorization = `Bearer ${attempt.token}`;
+
+        const result = await callPanel(
+          backend,
+          '/api/sessions/remove',
+          {
+            method: 'POST',
+            headers,
+            // panel "number" ya "phoneNumber" dono me se koi bhi field maang sakta hai
+            body: JSON.stringify({ number: phone, phoneNumber: phone }),
+          },
+          25000
+        );
+
+        last = result;
+
+        // Panel par script hi nahi -> aage retry ka faida nahi
+        if (result.response.status === 404 && isHtmlResponse(result)) {
+          return panelNotReady(res, result.base);
+        }
+
+        const data = result.data || {};
+        const ok =
+          result.response.ok &&
+          data.status !== false &&
+          !data.error &&
+          !data.code;
+
+        if (ok) {
+          // Stale guest cookie ko saaf kar do taake agla pair fresh ho
+          if (attempt.kind === 'orphan' && savedToken) clearGuest(res);
+          return json(res, 200, {
+            status: true,
+            released: true,
+            phone: data.number || phone,
+            message: 'Purana pairing delete ho gaya. Ab dobara pair kar sakte hain.',
+          });
+        }
+
+        // Rate limit -> turant report karo, doosri auth se bhi wahi milega
+        if (result.response.status === 429) {
+          return json(res, 429, {
+            status: false,
+            error: data.code || data.error || 'RATE_LIMITED',
+            message: data.error || data.message || 'Bohat zyada requests. 1 minute baad try karein.',
+          });
+        }
+
+        // Owner attempt fail hua -> orphan attempt se pehle error yaad rakho
+        // (agar orphan bhi fail ho to zyada informative error return karein)
+        if (!bestError || (bestError.response.status === 401 && result.response.status !== 401)) {
+          bestError = result;
+        }
       }
 
-      // The panel exposes public session removal at /api/sessions/remove.
-      // Guest auth is accepted when free mode is enabled.
-      const releaseResponse = await panelRequest(`${usedBase}/api/sessions/remove`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(guest?.token ? { Authorization: `Bearer ${guest.token}` } : {}),
-          'User-Agent': 'BILAL-VIP-BOT-Pairing/1.0',
-        },
-        body: JSON.stringify({ number: phone }),
-      });
+      const failure = bestError || last;
+      const data = (failure && failure.data) || {};
+      const status = failure ? failure.response.status : 502;
 
-      const data = await releaseResponse.json().catch(() => ({}));
-
-      if (!releaseResponse.ok) {
-        return json(res, releaseResponse.status, {
+      if (isOwnershipError(failure)) {
+        return json(res, status >= 400 ? status : 403, {
           status: false,
-          error: data.code || data.error || 'RELEASE_FAILED',
-          message: data.error || 'Purana pairing delete nahi ho saka.',
+          error: data.code || data.error || 'NOT_OWNER',
+          message:
+            data.error ||
+            data.message ||
+            'Ye number kisi aur active session se connected hai. Admin panel → Connected Devices se disconnect karein.',
         });
       }
 
-      return json(res, 200, {
-        status: true,
-        released: true,
-        phone: data.number || phone,
-        message: 'Purana pairing delete ho gaya. Ab dobara pair kar sakte hain.',
+      return json(res, status >= 400 ? status : 502, {
+        status: false,
+        error: data.code || data.error || 'RELEASE_FAILED',
+        message: data.error || data.message || 'Purana pairing delete nahi ho saka.',
       });
     } catch (err) {
       const isTimeout = err.name === 'AbortError';
@@ -298,47 +452,87 @@ module.exports = async function handler(req, res) {
     }
   }
 
+  /* =================== PAIRING CODE =================== */
   try {
-    /* ---------------- 2) guest session (free mode gate) ---------------- */
-    const { response: guestResponse, base: usedBase } = await panelCall(
+    let token = savedToken;
+    let usedBase = null;
+
+    /* ---- 1) agar guest token pehle se hai to wohi reuse karo ---- */
+    if (token) {
+      const attempt = await callPanel(
+        backend,
+        '/api/pair',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+            'User-Agent': UA,
+          },
+          body: JSON.stringify({ phoneNumber: phone }),
+        },
+        25000
+      );
+      usedBase = attempt.base;
+
+      if (attempt.response.status === 404 && isHtmlResponse(attempt)) {
+        return panelNotReady(res, usedBase);
+      }
+
+      if (attempt.response.ok && attempt.data && attempt.data.pairingCode) {
+        return pairSuccess(res, attempt.data, phone, usedBase, config);
+      }
+
+      // Ownership error (number kisi aur ke paas) -> wohi return karo,
+      // frontend "Delete old pairing" ka option dikhayega.
+      if (isOwnershipError(attempt)) {
+        return pairFailure(res, attempt);
+      }
+
+      // Token invalid/expired -> neeche naya guest token banayenge.
+      // Baqi errors (rate limit, panel error) -> seedha return.
+      if (!isTokenProblem(attempt)) {
+        return pairFailure(res, attempt);
+      }
+
+      token = null;
+    }
+
+    /* ---- 2) guest token mint karo (sirf jab zaroorat ho) ---- */
+    const guest = await callPanel(
       backend,
       '/api/auth/guest',
       {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'User-Agent': 'BILAL-VIP-BOT-Pairing/1.0',
+          'User-Agent': UA,
         },
         body: '{}',
-      }
+      },
+      20000
     );
+    usedBase = guest.base || usedBase;
 
-    const guest = await guestResponse.json().catch(() => ({}));
-
-    // Panel par hamari script nahi chal rahi (Express HTML 404) — saaf message
-    if (guestResponse.status === 404) {
-      return json(res, 503, {
-        status: false,
-        error: 'PANEL_NOT_READY',
-        message:
-          'Is panel par BILAL VIP BOT script abhi deploy nahi hai (ya koi doosri app chal rahi hai). Panel par script start karein.',
-        panel: usedBase,
-      });
+    if (guest.response.status === 404 && isHtmlResponse(guest)) {
+      return panelNotReady(res, usedBase);
     }
 
-    if (!guestResponse.ok) {
-      return json(res, guestResponse.status, {
+    if (!guest.response.ok) {
+      const gdata = guest.data || {};
+      return json(res, guest.response.status, {
         status: false,
-        error: guestResponse.status === 403 ? 'FREE_MODE_OFF' : 'PANEL_ERROR',
+        error: guest.response.status === 403 ? 'FREE_MODE_OFF' : 'PANEL_ERROR',
         message:
-          guest.error ||
-          (guestResponse.status === 403
+          gdata.error ||
+          gdata.message ||
+          (guest.response.status === 403
             ? 'Free mode filhal band hai. Admin se premium access lein.'
             : 'Panel ne request reject kar di.'),
       });
     }
 
-    if (!guest.token) {
+    if (!guest.data || !guest.data.token) {
       return json(res, 502, {
         status: false,
         error: 'PANEL_ERROR',
@@ -346,38 +540,34 @@ module.exports = async function handler(req, res) {
       });
     }
 
-    rememberGuest(res, guest.token);
+    token = guest.data.token;
+    rememberGuest(res, token);
 
-    /* ---------------- 3) pairing code ---------------- */
-    const pairResponse = await panelRequest(`${usedBase}/api/pair`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${guest.token}`,
-        'User-Agent': 'BILAL-VIP-BOT-Pairing/1.0',
+    /* ---- 3) pairing code ---- */
+    const pair = await callPanel(
+      backend,
+      '/api/pair',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'User-Agent': UA,
+        },
+        body: JSON.stringify({ phoneNumber: phone }),
       },
-      body: JSON.stringify({ phoneNumber: phone }),
-    });
+      25000
+    );
 
-    const data = await pairResponse.json().catch(() => ({}));
-
-    if (!pairResponse.ok || !data.pairingCode) {
-      return json(res, pairResponse.status >= 400 ? pairResponse.status : 502, {
-        status: false,
-        error: data.error || 'PAIRING_FAILED',
-        code: data.code || null,
-        message: data.error || 'Pairing code generate nahi ho saka. Dobara try karein.',
-      });
+    if (pair.response.status === 404 && isHtmlResponse(pair)) {
+      return panelNotReady(res, pair.base || usedBase);
     }
 
-    return json(res, 200, {
-      status: true,
-      phone: data.number || phone,
-      code: data.pairingCode,
-      pairingCode: data.pairingCode,
-      brand: config.brand_name || 'BILAL VIP BOT',
-      panel: usedBase,
-    });
+    if (pair.response.ok && pair.data && pair.data.pairingCode) {
+      return pairSuccess(res, pair.data, phone, pair.base || usedBase, config);
+    }
+
+    return pairFailure(res, pair);
   } catch (err) {
     const isTimeout = err.name === 'AbortError';
     return json(res, 502, {
