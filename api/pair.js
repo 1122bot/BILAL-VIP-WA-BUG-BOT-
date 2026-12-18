@@ -158,16 +158,20 @@ async function panelCall(configuredBase, pathname, options, timeoutMs = 25000) {
 
   let lastError = null;
 
+  // Agar do schemes try karni hain to waqt baant do, warna Vercel ka
+  // 30s budget khatam ho jayega. Is se timeout par bhi doosri scheme
+  // try ho jati hai (pehle timeout par loop toot jata tha).
+  const perAttempt =
+    order.length > 1 ? Math.max(6000, Math.floor(timeoutMs / order.length)) : timeoutMs;
+
   for (const base of order) {
     try {
-      const response = await panelRequest(`${base}${pathname}`, options, timeoutMs);
+      const response = await panelRequest(`${base}${pathname}`, options, perAttempt);
       WORKING = { configured: configuredBase, base, at: Date.now() };
       return { response, base };
     } catch (err) {
       lastError = err;
-      // Timeout par scheme badalne ka faida nahi (double wait ho jayega)
-      if (err.name === 'AbortError') throw err;
-      // Network error -> agli scheme try karo
+      // Timeout ya network error -> agli scheme try karo
     }
   }
 
